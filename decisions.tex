@@ -1,0 +1,129 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[margin=1.7cm]{geometry}
+\usepackage{booktabs,tabularx,enumitem,hyperref,array}
+\hypersetup{colorlinks=true,linkcolor=black,urlcolor=blue,citecolor=blue}
+\setlist{nosep,leftmargin=1.3em}
+\setlength{\parindent}{0pt}\setlength{\parskip}{3pt}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\title{\vspace{-1cm}QML for credit card fraud detection: decisions so far\vspace{-0.3cm}}
+\author{Working note v0.2 --- 23 Nov 2026}
+\date{}
+\begin{document}
+\maketitle\vspace{-0.8cm}
+
+\section*{1. Decisions made}
+\begin{itemize}
+\item \textbf{Data:} ULB credit card fraud data from OpenML (\url{https://www.openml.org/d/1597}): 284{,}807 transactions, 492 frauds (0.17\%), 30 numeric features (V1--V28 are PCA components; Time, Amount). Provenance: ULB/Worldline \cite{dp2015}. Known limits: two days only, anonymised features, and 1{,}081 exact duplicate rows (19 frauds) reported by \cite{mustapha2025}, leaving 283{,}726 rows and 473 frauds (to be confirmed on our file).
+\item \textbf{Hardware:} quantum parts run on Quantum Inspire Tuna-17 only (5 jobs per batch, 5 batches queued, 5 min QPU per batch); no simulators for reported quantum results.
+\item \textbf{Encodings kept open (all three):} angle (1 feature per qubit; 30 qubits for 30 features is not possible on 17 qubits without a subset); dense angle \cite{larose2020} (2 features per qubit, 15 qubits); amplitude (30 features in 5 qubits; needs normalisation and deep state preparation).
+\item \textbf{Classical benchmark:} XGBoost. Then a couple of classical algorithms and their quantum counterparts that can be trained on Quantum Inspire. QAOA is out of scope for now.
+\end{itemize}
+
+\section*{2. Cleaning and split protocol (implemented in \texttt{xgb\_baseline.py})}
+\begin{enumerate}
+\item Remove exact duplicate rows (all columns) \emph{before} splitting, as in \cite{mustapha2025,frontiers2025}. Expected: 1{,}081 rows removed, 283{,}726 left, 473 frauds. The script prints whether our file matches.
+\item Split by time: day 1 (Time $<$ 86{,}400 s) = train, day 2 = test. Temporal validation is recommended in \cite{hayat2025}.
+\item Stricter step, \textbf{approved by Nikita on 23 Nov 2026, for now}: drop rows identical in V1--V28 and Amount (ignoring Time) within each day, and drop day-2 rows that also occur on day 1. An assertion confirms no shared rows. First run on the real file: 4{,}020 day-1 rows and 4{,}043 day-2 rows removed, none of them fraud; no day-2 row matched day 1. The papers remove only exact duplicates, and the reason for so many repeats is unknown. The removed rows are saved to a CSV for inspection.
+\item Validation = last 20\% (by time) of day 1: early stopping and tuning. The decision threshold is fixed at 0.5. The test day is scored once.
+\item Raw Time is not a feature (the two days cover different ranges); hour of day, log Amount and a RobustScaler on Amount are optional switches, fitted on training data only. Scaling does not change XGBoost but will be needed for SVM and quantum encodings.
+\item No resampling before the split, which leaks information \cite{kabane2024,hayat2025}; only optional class weights.
+\item Report PR-AUC (with 95\% bootstrap interval), ROC-AUC, MCC, precision, recall, F1, balanced accuracy, recall at 1\% false positives and the confusion matrix. Accuracy is shown only for reference. A shuffled-label run checks for leakage.
+\end{enumerate}
+
+\section*{3. Data cleaning in other papers}
+\footnotesize
+\begin{tabularx}{\textwidth}{@{}p{3.6cm} Y@{}}
+\toprule
+Paper & Cleaning and preprocessing\\\midrule
+Mustapha et al., FUDMA J.\ Sci.\ \cite{mustapha2025} & exact duplicates removed before any split (1{,}081 rows, 19 frauds); Amount with RobustScaler, Time with StandardScaler; five stratified 70/10/20 splits\\
+Front.\ Artif.\ Intell.\ 2025 \cite{frontiers2025} & duplicates removed (284{,}807 to 283{,}726); no missing values; standardisation and feature selection; training set balanced 1:1\\
+Hayat, Magnier, Mathematics 2025 \cite{hayat2025} & shows leakage from preprocessing before the split; recommends scaling, feature selection and resampling on training data only, and temporal splits\\
+Kabane, arXiv 2024$^*$ \cite{kabane2024} & StandardScaler on Amount and Time; Hour and Day\_Segment features; resampling (ROS, RUS, SMOTE, CGAN) only after the split\\
+arXiv 2509.15044$^*$ \cite{popova2025} & Amount and Time scaled to reduce the effect of outliers\\\bottomrule
+\end{tabularx}
+\normalsize
+
+\section*{4. XGBoost scores to compare with}
+\footnotesize
+\begin{tabularx}{\textwidth}{@{}Y p{4.4cm} p{3.2cm}@{}}
+\toprule
+Paper & Protocol & XGBoost result\\\midrule
+Ma et al., Appl.\ Sci.\ 2026 \cite{ma2026} & one stratified 70/30 split, 148 test frauds, 15 features & PR-AUC 0.741 (tuned 0.798)\\
+Chaves et al., arXiv 2026 \cite{chaves2026} & 5-fold $\times$ 3 repeats & AP $0.770\pm0.096$\\
+Dinu\c{t} et al., Electronics 2026 \cite{dinut2026} & 3 folds $\times$ 5 seeds, 4 PCA features & AUPRC $0.706\pm0.051$\\\bottomrule
+\end{tabularx}
+\normalsize
+
+These use random splits. Our day-1/day-2 split is stricter, so a lower or different score is expected, and with duplicates removed the test day holds fewer frauds. If we need a like-for-like reproduction, a random stratified split must be added to the script.
+
+\section*{5. Prior quantum work on this dataset}
+\footnotesize
+\begin{tabularx}{\textwidth}{@{}p{3.0cm} p{3.5cm} p{3.0cm} Y@{}}
+\toprule
+Paper & Quantum algorithm & Encoding / qubits & Finding and stated reason\\\midrule
+Dinu\c{t} et al.\ \cite{dinut2026} & QSVM (ZZ map), VQC & PCA, 4 qubits, simulator & both below tuned classical (QSVM 0.24, VQC 0.49, best classical 0.74)\\
+Arora et al.\ \cite{arora2026}$^*$ & QSVM & angle, ZZ, IQP; 4 features, N=150; one IBM run & compares encodings at matched sample size; quantum below classical\\
+Chaves et al.\ \cite{chaves2026} & autoencoder + VQC beside XGBoost & angle, 6 qubits; simulated & AP 0.793 vs 0.770 (inside one SD); hardware used only for timing\\
+Kyriienko, Magnusson \cite{ky2022}$^*$ & quantum kernel, one-class SVM & up to 20 qubits; 525 samples & unsupervised fits rare fraud; claims 15\% AP gap (simulation)\\
+Kernel $k$-means \cite{kkm2026}$^*$ & quantum kernel $k$-means & 2, 4, 8, 12 qubits & worse at 4, better at 8, no difference at 12; kernel concentration\\
+El Alami et al.\ \cite{elalami2024}$^*$ & VQC, Sampler QNN, Estimator QNN & feature maps compared & best F1 0.88 on balanced data\\
+FiD-QAE \cite{fidqae}$^*$; EPJ ST \cite{epjst}$^*$ & quantum autoencoder; VQC & amplitude encoding of selected features & amplitude encoding forces feature selection\\\bottomrule
+\end{tabularx}
+\normalsize
+
+Reading: at 4--8 qubits, quantum models do not beat tuned classical ones; reported gains come from larger simulated registers or hybrid set-ups. I found no study on Quantum Inspire hardware (search not exhaustive).
+
+\section*{6. Still open}
+\begin{itemize}
+\item \textbf{Main quantum algorithm.} Candidates, each with a classical partner: (a) a fixed quantum circuit as feature generator with a classical readout (about 3 circuits per transaction, nothing trained on the QPU), partner SVM or logistic regression on random features, and XGBoost; (b) a few-qubit data re-uploading VQC trained on the QPU (SPSA), partner a small neural network; (c) a quantum kernel one-class model, partner one-class SVM or Isolation Forest.
+\item Possible novelty: all three encodings on the full 30 features under one protocol, on real hardware with a stated circuit budget; or a quantum component queried only on cases XGBoost is unsure about \cite{chaves2026}.
+\item How many features go into the circuits (depends on the encoding).
+\end{itemize}
+
+\section*{7. To-do}
+\begin{enumerate}
+\item Run \texttt{xgb\_baseline.py} on \texttt{phpKo8OWT.arff}; check the duplicate counts against 1{,}081 / 19 / 283{,}726 / 473; read the confusion matrices and the shuffled-label check.
+\item Decide whether a random stratified split is needed for a like-for-like reproduction of Section 4.
+\item Confirm Quantum Inspire API details (one job = one circuit? shot cap?) and pull Tuna-17 topology and calibration.
+\item Count transpiled two-qubit gates on Tuna-17 for the three encodings.
+\item Run a systematic literature search (Scopus, Web of Science, IEEE Xplore, arXiv), including Quantum Inspire studies.
+\item Pick the main algorithm; fix the protocol and metrics before any quantum run.
+\item Resume quantum code (hardware executor, statistics) only after the XGBoost baseline is accepted.
+\end{enumerate}
+
+\section*{8. Quantum Inspire login notes}
+Needs the \texttt{quantuminspire} package, version 4.1 or newer, then \texttt{qi login} once:
+\begin{verbatim}
+pip install "quantuminspire>=4.1"
+qi login
+\end{verbatim}
+If login fails, try:
+\begin{verbatim}
+python -m pip install --upgrade certifi
+export SSL_CERT_FILE="$(python -c 'import certifi; print(certifi.where())')"
+export REQUESTS_CA_BUNDLE="$SSL_CERT_FILE"
+\end{verbatim}
+
+\footnotesize
+\begin{thebibliography}{99}\setlength{\itemsep}{0pt}
+\bibitem{dp2015} A. Dal Pozzolo et al., Calibrating probability with undersampling for unbalanced classification, IEEE SSCI 2015, doi:10.1109/SSCI.2015.33 (dataset citation).
+\bibitem{mustapha2025} Mustapha et al., Uncertainty-aware credit card fraud detection using a [title truncated in my source], FUDMA Journal of Sciences (volume and full title to be checked).
+\bibitem{frontiers2025} Enhancing credit card fraud detection using traditional and deep learning models with class imbalance mitigation, Front.\ Artif.\ Intell., 2025, doi:10.3389/frai.2025.1643292 (authors not retrieved).
+\bibitem{hayat2025} K. Hayat, B. Magnier, Data leakage and deceptive performance: a critical examination of credit card fraud detection methodologies, Mathematics 13(16):2563, 2025, doi:10.3390/math13162563.
+\bibitem{kabane2024} S. Kabane, Impact of sampling techniques and data leakage on XGBoost performance in credit card fraud detection, arXiv:2412.07437, 2024, preprint (cleaning details from a secondary summary).
+\bibitem{popova2025} Credit card fraud detection, arXiv:2509.15044, 2025, preprint (title and authors to be confirmed).
+\bibitem{ma2026} C. Ma, L. Zhang, Z. Xing, J. Su, Credit card fraud detection under extreme class imbalance using leakage-safe feature selection and GA-based hyperparameter optimization, Appl.\ Sci.\ 16(13):6734, 2026, doi:10.3390/app16136734.
+\bibitem{chaves2026} R. Chaves et al., A mixture-of-experts framework for practical hybrid-quantum models in credit card fraud detection, arXiv:2603.06473 (v2, May 2026), preprint.
+\bibitem{dinut2026} I.-C. Dinu\c{t}, R.-C. Constantinescu, B. Alexandrescu, Comparative analysis and noise robustness study of quantum kernel methods and variational quantum classifiers for financial fraud detection, Electronics 15(11):2489, 2026, doi:10.3390/electronics15112489.
+\bibitem{arora2026} H. Arora, M. Swarnkar, A. K. Cherukuri, Benchmarking quantum kernel SVMs for credit card fraud detection, arXiv:2610.17027, 2026, preprint.
+\bibitem{ky2022} O. Kyriienko, E. B. Magnusson, Unsupervised quantum machine learning for fraud detection, arXiv:2208.01203, 2022, preprint.
+\bibitem{kkm2026} Quantum kernel $k$-means for credit-card fraud detection: a controlled benchmark on real transaction data, arXiv:2608.15718, 2026, preprint (authors not retrieved).
+\bibitem{elalami2024} M. El Alami, N. Innan, M. Shafique, M. Bennai, Comparative performance analysis of quantum machine learning architectures for credit card fraud detection, arXiv:2412.19441, preprint.
+\bibitem{fidqae} FiD-QAE: a fidelity-driven quantum autoencoder for credit card fraud detection, arXiv:2512.12689, preprint (authors not retrieved).
+\bibitem{epjst} Enhancing variational quantum classifier performance with meta-heuristic feature selection for credit card fraud detection, Eur.\ Phys.\ J.\ Spec.\ Top., doi:10.1140/epjs/s11734-025-01703-y (authors not retrieved).
+\bibitem{larose2020} R. LaRose, B. Coyle, Robust data encodings for quantum classifiers, Phys.\ Rev.\ A 102, 032420, 2020 (cited via \cite{chaves2026}; not opened).
+\end{thebibliography}
+$^*$ From abstracts and search snippets, not full-text reads. Preprints are not peer reviewed.
+\end{document}

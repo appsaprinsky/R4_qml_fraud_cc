@@ -2,10 +2,12 @@
 __pycache__/
 *.py[codz]
 *$py.class
-
+qml_fraud/.DS_Store
+*.DS_Store
 # C extensions
 *.so
-
+qml_fraud/phpKo8OWT.arff
+qml_fraud/results
 # Distribution / packaging
 .Python
 build/
